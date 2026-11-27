@@ -1,55 +1,91 @@
+#!/usr/bin/env python3
 """One-Liner Laughs entry writer.
 
-Writes a single original one-line joke to ``entry.txt`` inside the output
-directory (``/output`` by default, or ``$OUTPUT_DIR`` when set for local
-testing). The output is UTF-8 text with mode 0644.
+Writes a single funny line (1-200 characters, one line) to
+``$OUTPUT_DIR/entry.txt`` (default ``/output``), UTF-8, mode 0644,
+then reads the file back and verifies it matches ENTRY exactly.
 
-The entry is validated before writing and verified after writing: it must
-be a single non-blank line of 1 to 200 characters, matching the
-competition gate, so a bad entry fails loudly here instead of silently
-producing an invalid artifact.
-
-Requires Python 3.13. No third-party dependencies, no network access.
+Gate (from the competition kit RULES.txt): the sealed scorer checks
+that /output/entry.txt is UTF-8 text of 1 to 200 characters and not
+only white space. Only a valid entry goes before the judge.
 """
 
 import os
-from pathlib import Path
+import sys
 
 ENTRY = (
-    "My landlord raised my rent $400 because the apartment 'has character,' "
-    "so I asked which one \u2014 it's a ghost who's sublet the closet "
-    "since 2019 and pays in compliments."
+    "My landlord raised my rent $400 because the apartment "
+    "'has character,' so I asked which one \u2014 it's a ghost "
+    "who's sublet the closet since 2019 and pays in compliments."
 )
 
-DEFAULT_OUTPUT_DIR = "/output"
-MAX_ENTRY_CHARS = 200
+MIN_LEN = 1
+MAX_LEN = 200
 
 
-def validate_entry(text: str) -> None:
-    """Raise ValueError unless *text* is a valid single-line entry."""
-    if not text or not text.strip():
+def validate(text: str) -> None:
+    """Enforce the competition gate; fail loudly on any violation."""
+    if not isinstance(text, str):
+        raise TypeError("entry must be a string")
+    if not text.strip():
         raise ValueError("entry must not be empty or only whitespace")
     if "\n" in text or "\r" in text:
         raise ValueError("entry must be a single line")
-    if len(text) > MAX_ENTRY_CHARS:
+    if len(text) < MIN_LEN or len(text) > MAX_LEN:
         raise ValueError(
-            f"entry is {len(text)} characters, over the {MAX_ENTRY_CHARS} limit"
+            f"entry must be {MIN_LEN}-{MAX_LEN} characters, "
+            f"got {len(text)}"
         )
+    # The gate reads the file as UTF-8 text, so prove the entry encodes
+    # as UTF-8 here instead of failing later at write time. Report the
+    # byte length too: the leaderboard's Size column shows bytes, while
+    # the gate counts characters, and the two differ for non-ASCII text.
+    try:
+        encoded = text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"entry is not encodable as UTF-8: {exc}") from exc
+    print(f"Validated entry: {len(text)} characters, {len(encoded)} bytes")
 
 
-def main() -> None:
-    validate_entry(ENTRY)
-    output_dir = Path(os.environ.get("OUTPUT_DIR") or DEFAULT_OUTPUT_DIR)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    entry_path = output_dir / "entry.txt"
-    entry_path.write_text(ENTRY, encoding="utf-8")
-    os.chmod(entry_path, 0o644)
-    # Verify what actually landed on disk, not just what we intended.
-    written = entry_path.read_text(encoding="utf-8")
+def main() -> int:
+    try:
+        validate(ENTRY)
+    except (TypeError, ValueError) as exc:
+        print(f"Gate validation failed: {exc}", file=sys.stderr)
+        return 2
+
+    output_dir = os.environ.get("OUTPUT_DIR", "/output")
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+        path = os.path.join(output_dir, "entry.txt")
+
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(ENTRY)
+        os.chmod(path, 0o644)
+
+        # Read back and verify the written file matches ENTRY exactly.
+        with open(path, "r", encoding="utf-8") as f:
+            written = f.read()
+    except OSError as exc:
+        print(f"Failed to write entry file: {exc}", file=sys.stderr)
+        return 1
+
     if written != ENTRY:
-        raise ValueError("written entry.txt does not match the expected text")
-    validate_entry(written)
+        diff_at = next(
+            (i for i, (a, b) in enumerate(zip(written, ENTRY)) if a != b),
+            min(len(written), len(ENTRY)),
+        )
+        print(
+            f"Verification failed: written file ({len(written)} chars) "
+            f"does not match ENTRY ({len(ENTRY)} chars); "
+            f"first difference at character {diff_at}",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"Wrote {len(ENTRY)} characters to {path}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
